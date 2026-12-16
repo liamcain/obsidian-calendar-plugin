@@ -17,12 +17,38 @@ The plugin reads your Daily Note settings to know your date format, your daily n
 - Visualize your writing. Each day includes a meter to approximate how much you've written that day.
 - Use **Weekly notes** for an added organization layer! They work just like daily notes, but have their own customization options.
 
+### Agenda / Events (novo)
+
+- Adicione eventos em **qualquer dia** (clique seleciona, `+ Novo` ou menu de contexto).
+- Campos: título, descrição, horário, fuso horário, cor, local, pessoas, lembrete antes, repetição (diária/semanal/mensal/anual, com data final opcional).
+- Séries: editar, remover, arrastar, exportar ou sincronizar uma ocorrência vale para a série inteira.
+- O lembrete respeita o fuso do evento; se ele for diferente do seu, a lista mostra também o horário local.
+- Lista abaixo do calendário do dia selecionado, ordenável por **nome** ou **tempo até o evento**, com countdown e **borda apenas no dia clicado** (`agenda-selected`); hoje tem só cor `var(--color-text-today)` sem borda (`src/ui/sources/selected.ts:9`, `styles.css:36`).
+- Clique simples apenas seleciona o dia e mostra borda `var(--interactive-accent)`; **Ctrl/Cmd+clique** cria/abre a daily note (configurável em `Settings > Exigir Ctrl para criar nota`).
+ - **Drag & drop**: arraste evento da lista para qualquer célula do calendário (`data-date` via `dragDropSource` em `src/ui/sources/dragDrop.ts:1`) para mover entre dias (`eventsStore.moveEvent` em `src/events/store.ts:49`).
+ - Dots coloridos no calendário por evento (até 5, agrupados; Google tem `google-dot` azul `#4285F4` em `styles.css:33`), tema segue o tema do Obsidian (`var(--background-primary)` etc.).
+- Notificações com **adiar 10 min**, mesmo com o painel do calendário fechado (o Obsidian precisa estar aberto); e-mail opcional via webhook (POST JSON).
+- **Google Agenda**: envia, atualiza e remove eventos (sincronização manual, só daqui para o Google). Nomes em "Pessoas" vão para a descrição; emails viram convidados. Exportação `.ics` funciona offline.
+
 ## Settings
 
 - **Start week on [default: locale]**: Configure the Calendar view to show Sunday or Monday as the first day of the week. Choosing 'locale' will set the start day to be whatever is the default for your chosen locale (`Settings > About > Language`)
 - **Words per Dot [default: 250]**: Starting in version 1.3, dots reflect the word count of your files. By default, each dot represents 250 words, you can change that value to whatever you want. Set this to `0` to disable the word count entirely. **Note:** There is a max of 5 dots so that the view doesn't get too big!
 - **Confirm before creating new note [default: on]**: If you don't like that a modal prompts you before creating a new daily note, you can turn it off.
+- **Exigir Ctrl para criar nota [default: on]**: Quando ativo, clique simples apenas seleciona o dia para a agenda; segure `Ctrl/Cmd` para criar/abrir a daily/weekly note. Desative para comportamento antigo.
 - **Show Week Number [default: off]**: Enable this to add a new column to the calendar view showing the [Week Number](https://en.wikipedia.org/wiki/Week#Week_numbering). Clicking on these cells will open your **weekly note**.
+
+#### Agenda
+- **Fuso horário padrão / Cor padrão / Lembrete padrão / Notificações toast**: defaults para novos eventos (`src/settings.ts:277`).
+- **Google Agenda**:
+  1. No [Google Cloud](https://console.cloud.google.com/), ative a Google Calendar API e crie um OAuth Client ID do tipo **Desktop app**.
+  2. Cole o Client ID e o Client Secret nas configurações e clique em **Autorizar no Google** (somente no desktop). O acesso é renovado sozinho.
+  3. Com o app OAuth em modo "Testing", o Google expira a autorização em 7 dias; publique o app para evitar isso.
+  - No Obsidian 1.11.4+ os segredos ficam no cofre do Obsidian; em versões anteriores, em texto puro no `data.json`.
+- **Email webhook**: POST JSON `{subject, text, event}` para a URL configurada.
+
+#### Build & Test
+- `npm install && npm run build` checa tipos, lint e gera `main.js`; `npm test` roda os testes.
 
 ## Customization
 

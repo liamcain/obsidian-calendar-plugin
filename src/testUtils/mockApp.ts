@@ -1,7 +1,7 @@
 import type { App } from "obsidian";
 
 /* eslint-disable */
-const mockApp: App = {
+const mockApp = {
   vault: {
     adapter: {
       exists: () => Promise.resolve(false),
@@ -67,7 +67,6 @@ const mockApp: App = {
     resolvedLinks: null,
     unresolvedLinks: null,
   },
-  // @ts-ignore
   internalPlugins: {
     plugins: {
       "daily-notes": {
@@ -81,7 +80,7 @@ const mockApp: App = {
       },
     },
   },
-};
+} as unknown as App;
 /* eslint-enable */
 
 export default mockApp;

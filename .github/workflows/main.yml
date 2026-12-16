@@ -2,21 +2,29 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
-    branches: [master]
+    branches: [main]
+
+permissions:
+  contents: read
 
 jobs:
   lint-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
 
       - name: Install modules
-        run: yarn
-
-      - name: Lint
-        run: yarn run lint
+        run: npm ci
 
       - name: Run tests
-        run: yarn run test
+        run: npm test
+
+      - name: Lint and build
+        run: npm run build

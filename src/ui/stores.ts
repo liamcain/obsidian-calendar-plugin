@@ -5,7 +5,8 @@ import {
 } from "obsidian-daily-notes-interface";
 import { writable } from "svelte/store";
 
-import { defaultSettings, ISettings } from "src/settings";
+import { defaultSettings } from "src/settings";
+import type { ISettings } from "src/settings";
 
 import { getDateUIDFromFile } from "./utils";
 
@@ -70,3 +71,10 @@ function createSelectedFileStore() {
 }
 
 export const activeFile = createSelectedFileStore();
+
+// Data selecionada na agenda (YYYY-MM-DD). null = hoje
+export const selectedDate = writable<string | null>(null);
+
+export function setSelectedDate(dateStr: string): void {
+  selectedDate.set(dateStr);
+}

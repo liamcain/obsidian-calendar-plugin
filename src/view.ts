@@ -6,7 +6,8 @@ import {
   getWeeklyNote,
   getWeeklyNoteSettings,
 } from "obsidian-daily-notes-interface";
-import { FileView, TFile, ItemView, WorkspaceLeaf } from "obsidian";
+import { FileView, ItemView } from "obsidian";
+import type { TFile, WorkspaceLeaf } from "obsidian";
 import { get } from "svelte/store";
 
 import { TRIGGER_ON_OPEN, VIEW_TYPE_CALENDAR } from "src/constants";
@@ -15,10 +16,14 @@ import { tryToCreateWeeklyNote } from "src/io/weeklyNotes";
 import type { ISettings } from "src/settings";
 
 import Calendar from "./ui/Calendar.svelte";
-import { showFileMenu } from "./ui/fileMenu";
+import { showDayMenu, showFileMenu } from "./ui/fileMenu";
 import { activeFile, dailyNotes, weeklyNotes, settings } from "./ui/stores";
+import { setSelectedDate } from "./ui/stores";
 import {
   customTagsSource,
+  dragDropSource,
+  eventsSource,
+  selectedDateSource,
   streakSource,
   tasksSource,
   wordCountSource,
@@ -59,14 +64,16 @@ export default class CalendarView extends ItemView {
     this.registerEvent(this.app.workspace.on("file-open", this.onFileOpen));
 
     this.settings = null;
-    settings.subscribe((val) => {
-      this.settings = val;
+    this.register(
+      settings.subscribe((val) => {
+        this.settings = val;
 
-      // Refresh the calendar if settings change
-      if (this.calendar) {
-        this.calendar.tick();
-      }
-    });
+        // Refresh the calendar if settings change
+        if (this.calendar) {
+          this.calendar.tick();
+        }
+      })
+    );
   }
 
   getViewType(): string {
@@ -84,6 +91,7 @@ export default class CalendarView extends ItemView {
   onClose(): Promise<void> {
     if (this.calendar) {
       this.calendar.$destroy();
+      this.calendar = null;
     }
     return Promise.resolve();
   }
@@ -96,6 +104,9 @@ export default class CalendarView extends ItemView {
       streakSource,
       wordCountSource,
       tasksSource,
+      eventsSource,
+      selectedDateSource,
+      dragDropSource,
     ];
     this.app.workspace.trigger(TRIGGER_ON_OPEN, sources);
 
@@ -152,28 +163,28 @@ export default class CalendarView extends ItemView {
     );
   }
 
-  private onContextMenuDay(date: Moment, event: MouseEvent): void {
+  private onContextMenuDay(date: Moment, event: MouseEvent): boolean {
     const note = getDailyNote(date, get(dailyNotes));
-    if (!note) {
-      // If no file exists for a given day, show nothing.
-      return;
-    }
-    showFileMenu(this.app, note, {
+    // Sempre mostra menu, mesmo sem nota, para permitir criar evento
+    setSelectedDate(date.format("YYYY-MM-DD"));
+    showDayMenu(this.app, date, note, {
       x: event.pageX,
       y: event.pageY,
     });
+    return true;
   }
 
-  private onContextMenuWeek(date: Moment, event: MouseEvent): void {
+  private onContextMenuWeek(date: Moment, event: MouseEvent): boolean {
     const note = getWeeklyNote(date, get(weeklyNotes));
     if (!note) {
       // If no file exists for a given day, show nothing.
-      return;
+      return false;
     }
     showFileMenu(this.app, note, {
       x: event.pageX,
       y: event.pageY,
     });
+    return true;
   }
 
   private onNoteSettingsUpdate(): void {
@@ -220,7 +231,7 @@ export default class CalendarView extends ItemView {
   }
 
   private updateActiveFile(): void {
-    const { view } = this.app.workspace.activeLeaf;
+    const view = this.app.workspace.activeLeaf?.view;
 
     let file = null;
     if (view instanceof FileView) {
@@ -237,7 +248,7 @@ export default class CalendarView extends ItemView {
     const { moment } = window;
     const { activeLeaf } = this.app.workspace;
 
-    if (activeLeaf.view instanceof FileView) {
+    if (activeLeaf?.view instanceof FileView) {
       // Check to see if the active note is a daily-note
       let date = getDateFromFile(activeLeaf.view.file, "day");
       if (date) {
@@ -257,7 +268,8 @@ export default class CalendarView extends ItemView {
 
   async openOrCreateWeeklyNote(
     date: Moment,
-    inNewSplit: boolean
+    inNewSplit: boolean,
+    skipCtrlCheck = false
   ): Promise<void> {
     const { workspace } = this.app;
 
@@ -266,7 +278,10 @@ export default class CalendarView extends ItemView {
     const existingFile = getWeeklyNote(date, get(weeklyNotes));
 
     if (!existingFile) {
-      // File doesn't exist
+      // Se exigir Ctrl e usuário clicou sem modificador, não cria - apenas seleciona
+      if (this.settings?.requireCtrlToCreateNote && !inNewSplit && !skipCtrlCheck) {
+        return;
+      }
       tryToCreateWeeklyNote(startOfWeek, inNewSplit, this.settings, (file) => {
         activeFile.setFile(file);
       });
@@ -289,7 +304,10 @@ export default class CalendarView extends ItemView {
     const { workspace } = this.app;
     const existingFile = getDailyNote(date, get(dailyNotes));
     if (!existingFile) {
-      // File doesn't exist
+      // Se exigir Ctrl e usuário clicou sem modificador, não cria - apenas seleciona
+      if (this.settings?.requireCtrlToCreateNote && !inNewSplit) {
+        return;
+      }
       tryToCreateDailyNote(
         date,
         inNewSplit,
@@ -301,12 +319,10 @@ export default class CalendarView extends ItemView {
       return;
     }
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const mode = (this.app.vault as any).getConfig("defaultViewMode");
     const leaf = inNewSplit
       ? workspace.splitActiveLeaf()
       : workspace.getUnpinnedLeaf();
-    await leaf.openFile(existingFile, { active : true, mode });
+    await leaf.openFile(existingFile, { active: true });
 
     activeFile.setFile(existingFile);
   }
