@@ -1,5 +1,6 @@
 import type { Moment } from "moment";
-import { App, Menu, Point, TFile } from "obsidian";
+import { Menu } from "obsidian";
+import type { App, Point, TFile } from "obsidian";
 
 import { openEventModal } from "./eventModal";
 import { setSelectedDate } from "./stores";
@@ -10,7 +11,7 @@ export function showDayMenu(
   file: TFile | null,
   position: Point
 ): void {
-  const menu = new Menu(app);
+  const menu = new Menu();
   const dateStr = date.format("YYYY-MM-DD");
 
   menu.addItem((item) =>
@@ -52,7 +53,7 @@ export function showDayMenu(
 }
 
 export function showFileMenu(app: App, file: TFile, position: Point): void {
-  const fileMenu = new Menu(app);
+  const fileMenu = new Menu();
   fileMenu.addItem((item) =>
     item
       .setTitle("Delete")

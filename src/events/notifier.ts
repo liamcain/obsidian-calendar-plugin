@@ -1,85 +1,98 @@
 import { get } from "svelte/store";
 import { eventsStore } from "./store";
 import { settings } from "src/ui/stores";
-import { getEventDateTime } from "./utils";
+import type { EventOccurrence } from "./types";
+import { addDays, findOccurrence, getEventDateTime, getOccurrence, toDateStr } from "./utils";
 import { showCalendarToast } from "src/ui/toast";
 import { sendEmailReminder } from "src/integrations/email";
-import { snoozeEvent, isSnoozed, SNOOZE_MS } from "./snooze";
+import { clearSnooze, isSnoozed, snoozed, snoozeEvent } from "./snooze";
 
-const CHECK_INTERVAL_MS = 60 * 1000; // 1 min
-const notified = new Map<string, number>(); // id -> timestamp do disparo
+const CHECK_INTERVAL_MS = 15 * 1000;
+// Tolerância após o início, para quando o computador estava suspenso
+const GRACE_MS = 5 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-// eslint-disable-next-line @typescript-eslint/explicit-module-boundary-types
-function shouldNotify(eventId: string, fireAt: number): boolean {
-  const last = notified.get(eventId);
-  if (last && Date.now() - last < 55 * 1000) return false;
-  // já notificou e ainda dentro de snooze? deixa passar apenas se snoozed
-  if (last && last > fireAt) return false;
-  return true;
+// "<id da ocorrência>@<hora do lembrete>" -> hora do evento.
+// Com a hora na chave, remarcar o evento permite um novo aviso.
+const notified = new Map<string, number>();
+
+function getRemindAt(ev: EventOccurrence): number {
+  return getEventDateTime(ev).getTime() - ev.remindBeforeMinutes * 60 * 1000;
 }
 
-// eslint-disable-next-line @typescript-eslint/explicit-module-boundary-types
-function checkOnce() {
+function showReminder(ev: EventOccurrence): void {
+  const msgParts: string[] = [];
+  if (ev.description) msgParts.push(ev.description);
+  if (ev.location) msgParts.push(`📍 ${ev.location}`);
+  msgParts.push(`⏰ ${ev.time} (${ev.timezone})`);
+
+  showCalendarToast({
+    title: ev.title,
+    message: msgParts.join(" • "),
+    color: ev.color,
+    durationMs: 10000,
+    onSnooze: () => snoozeEvent(ev.id),
+  });
+}
+
+/** Reapresenta lembretes cujo adiamento terminou, mesmo que o evento já tenha começado. */
+function checkSnoozed(now: number): void {
+  for (const [id, until] of Object.entries(get(snoozed))) {
+    if (until > now) continue;
+    clearSnooze(id);
+    const ev = findOccurrence(get(eventsStore), id);
+    // removido, ou remarcado para mais tarde (o lembrete normal cuida disso)
+    if (!ev || getRemindAt(ev) > now) continue;
+    notified.set(`${ev.id}@${getRemindAt(ev)}`, getEventDateTime(ev).getTime());
+    showReminder(ev);
+  }
+}
+
+function checkOnce(): void {
   const $settings = get(settings);
   if (!$settings.enableEventNotifications) return;
 
-  const record = get(eventsStore);
   const now = Date.now();
+  const today = toDateStr(new Date(now));
 
-  for (const list of Object.values(record)) {
-    for (const ev of list) {
-      if (isSnoozed(ev.id)) continue;
-      const eventTime = getEventDateTime(ev).getTime();
-      const remindAt = eventTime - ev.remindBeforeMinutes * 60 * 1000;
-      // janela: se now está entre remindAt e eventTime+60s, ou se remindBefore=0 e now ~ eventTime
-      const isInWindow = now >= remindAt && now < eventTime + 60 * 1000;
-      // também cobre caso usuário abriu app depois do remindAt mas antes do evento
-      const isUpcomingSoon = remindAt - now > 0 && remindAt - now < CHECK_INTERVAL_MS;
+  for (const [key, eventTime] of notified) {
+    if (eventTime < now - DAY_MS) notified.delete(key);
+  }
 
-      if (!isInWindow && !isUpcomingSoon) continue;
+  checkSnoozed(now);
 
-      const key = ev.id;
-      if (!shouldNotify(key, remindAt)) continue;
+  for (const list of Object.values(get(eventsStore))) {
+    for (const series of list) {
+      // Datas que podem ter lembrete agora, com folga de 1 dia para fusos distantes
+      const daysAhead = Math.ceil(series.remindBeforeMinutes / 1440) + 1;
+      for (let offset = -1; offset <= daysAhead; offset++) {
+        const ev = getOccurrence(series, addDays(today, offset));
+        if (!ev || isSnoozed(ev.id, now)) continue;
 
-      // Evita spam de eventos passados há muito tempo ( >1 min após evento)
-      if (now > eventTime + 90 * 1000 && now - eventTime > 5 * 60 * 1000) continue;
+        const eventTime = getEventDateTime(ev).getTime();
+        const remindAt = getRemindAt(ev);
+        if (!(now >= remindAt && now < eventTime + GRACE_MS)) continue;
 
-      // dispara
-      const timeLabel = ev.time;
-      const msgParts: string[] = [];
-      if (ev.description) msgParts.push(ev.description);
-      if (ev.location) msgParts.push(`📍 ${ev.location}`);
-      msgParts.push(`⏰ ${timeLabel} (${ev.timezone})`);
+        const key = `${ev.id}@${remindAt}`;
+        if (notified.has(key)) continue;
+        notified.set(key, eventTime);
 
-      showCalendarToast({
-        title: ev.title,
-        message: msgParts.join(" • "),
-        color: ev.color,
-        durationMs: 10000,
-        onSnooze: () => {
-          snoozeEvent(key, SNOOZE_MS);
-          // também bloqueia notificação imediata
-          notified.set(key, Date.now() + SNOOZE_MS - CHECK_INTERVAL_MS);
-        },
-      });
-      // se está adiado, não registra como notificado para permitir re-disparo pós-snooze
-      if (!isSnoozed(key)) {
-        notified.set(key, Date.now());
-      }
+        showReminder(ev);
 
-      // Email opcional (fire-and-forget)
-      if (ev.emailReminder && $settings.emailEnabled && $settings.emailWebhookUrl) {
-        void sendEmailReminder(ev, {
-          enabled: true,
-          serviceUrl: $settings.emailWebhookUrl,
-        });
+        // Email opcional (fire-and-forget)
+        if (ev.emailReminder && $settings.emailEnabled && $settings.emailWebhookUrl) {
+          void sendEmailReminder(ev, {
+            enabled: true,
+            serviceUrl: $settings.emailWebhookUrl,
+          });
+        }
       }
     }
   }
 }
 
 export function startNotifier(): () => void {
-  // check imediato (delay 2s para app carregar)
+  // check inicial com 2s de espera para o app carregar
   const initial = window.setTimeout(checkOnce, 2000);
   const interval = window.setInterval(checkOnce, CHECK_INTERVAL_MS);
 
@@ -90,4 +103,4 @@ export function startNotifier(): () => void {
 }
 
 // exposto para testes
-export const _test = { checkOnce, notified };
+export const _test = { notified };

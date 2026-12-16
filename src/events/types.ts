@@ -9,7 +9,7 @@ export interface CalendarEvent {
   timezone: string; // ex: America/Sao_Paulo or "system-default"
   color: string; // hex
   location?: string;
-  attendees?: string[]; // nomes/emails separados por vírgula
+  attendees?: string[]; // nomes ou emails
   remindBeforeMinutes: number; // 0,5,15,30,60,1440...
   repeat: RepeatRule;
   repeatUntil?: string; // YYYY-MM-DD
@@ -17,6 +17,11 @@ export interface CalendarEvent {
   emailReminder?: boolean;
   createdAt: number;
   updatedAt: number;
+}
+
+/** Uma data concreta de um evento. Em séries, `id` é único por data. */
+export interface EventOccurrence extends CalendarEvent {
+  seriesId: string; // id do evento salvo
 }
 
 export type EventsRecord = Record<string, CalendarEvent[]>; // key = YYYY-MM-DD

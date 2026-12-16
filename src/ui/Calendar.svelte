@@ -4,42 +4,54 @@
   import type { Moment } from "moment";
   import {
     Calendar as CalendarBase,
-    ICalendarSource,
     configureGlobalMomentLocale,
+  } from "obsidian-calendar-ui";
+  import type {
+    ICalendarSource,
+    ILocaleOverride,
+    IWeekStartOption,
   } from "obsidian-calendar-ui";
   import { onDestroy } from "svelte";
 
-  import type { ISettings } from "src/settings";
   import { activeFile, dailyNotes, settings, weeklyNotes, selectedDate } from "./stores";
   import EventList from "./EventList.svelte";
   import { eventsStore } from "src/events/store";
-  import { startNotifier } from "src/events/notifier";
 
   let today: Moment;
 
-  $: today = getToday($settings);
+  // Reindexar as notas é caro: só quando muda algo que afeta o índice
+  $: indexKey = reindexNotes(
+    $settings.localeOverride,
+    $settings.weekStart,
+    $settings.weeklyNoteFormat,
+    $settings.weeklyNoteFolder
+  );
+  // Um novo `today` faz o calendário redesenhar pontos e seleção
+  $: today = getToday(indexKey, $settings, $eventsStore, $selectedDate);
 
   export let displayedMonth: Moment = today;
   export let sources: ICalendarSource[];
-  export let onHoverDay: (date: Moment, targetEl: EventTarget) => boolean;
-  export let onHoverWeek: (date: Moment, targetEl: EventTarget) => boolean;
-  export let onClickDay: (date: Moment, isMetaPressed: boolean) => boolean;
-  export let onClickWeek: (date: Moment, isMetaPressed: boolean) => boolean;
+  export let onHoverDay: (date: Moment, targetEl: EventTarget, isMetaPressed: boolean) => void;
+  export let onHoverWeek: (date: Moment, targetEl: EventTarget, isMetaPressed: boolean) => void;
+  export let onClickDay: (date: Moment, isMetaPressed: boolean) => void;
+  export let onClickWeek: (date: Moment, isMetaPressed: boolean) => void;
   export let onContextMenuDay: (date: Moment, event: MouseEvent) => boolean;
   export let onContextMenuWeek: (date: Moment, event: MouseEvent) => boolean;
 
   // Agenda: lista segue hoje por padrão, mas borda só aparece após clique explícito (via selectedDateSource)
   $: selectedDateStr = $selectedDate ?? today.format("YYYY-MM-DD");
 
-  // força re-render do calendário quando muda o dia selecionado (borda)
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  $: void $selectedDate;
-
   function handleClickDay(date: Moment, isMetaPressed: boolean) {
     const str = date.format("YYYY-MM-DD");
     selectedDate.set(str);
     return onClickDay(date, isMetaPressed);
   }
+
+  // A biblioteca passa isMetaPressed, mas omite o argumento nos tipos dela
+  const handleHoverDay = (date: Moment, targetEl: EventTarget, isMetaPressed = false) =>
+    onHoverDay(date, targetEl, isMetaPressed);
+  const handleHoverWeek = (date: Moment, targetEl: EventTarget, isMetaPressed = false) =>
+    onHoverWeek(date, targetEl, isMetaPressed);
 
   function handleDragOver(e: DragEvent) {
     const target = (e.target as HTMLElement)?.closest?.("[data-date]") as HTMLElement | null;
@@ -74,26 +86,25 @@
     if (payload.fromDate === toDate) return;
     eventsStore.moveEvent(payload.id, payload.fromDate, toDate);
     selectedDate.set(toDate);
-    tick();
   }
 
   export function tick() {
     today = window.moment();
-    // força reatividade do eventsSource (dots) ao mudar eventsStore
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const _ = $eventsStore;
   }
 
-  // inicia notifier quando componente monta
-  let stopNotifier: (() => void) | null = null;
-  $: if ($settings.enableEventNotifications && !stopNotifier) {
-    stopNotifier = startNotifier();
-  }
-
-  function getToday(settings: ISettings) {
-    configureGlobalMomentLocale(settings.localeOverride, settings.weekStart);
+  function reindexNotes(
+    localeOverride: ILocaleOverride,
+    weekStart: IWeekStartOption,
+    ...weeklyNoteOptions: string[]
+  ): string {
+    configureGlobalMomentLocale(localeOverride, weekStart);
     dailyNotes.reindex();
     weeklyNotes.reindex();
+    return [localeOverride, weekStart, ...weeklyNoteOptions].join("|");
+  }
+
+  // Os argumentos só declaram do que a reatividade depende
+  function getToday(..._deps: unknown[]): Moment {
     return window.moment();
   }
 
@@ -111,16 +122,16 @@
 
   onDestroy(() => {
     clearInterval(heartbeat);
-    if (stopNotifier) stopNotifier();
   });
 </script>
 
+<!-- svelte-ignore a11y-no-static-element-interactions -->
 <div on:dragover={handleDragOver} on:dragleave={handleDragLeave} on:drop={handleDrop}>
   <CalendarBase
     {sources}
     {today}
-    {onHoverDay}
-    {onHoverWeek}
+    onHoverDay={handleHoverDay}
+    onHoverWeek={handleHoverWeek}
     {onContextMenuDay}
     {onContextMenuWeek}
     onClickDay={handleClickDay}

@@ -24,9 +24,15 @@
   let attendeesStr = event?.attendees?.join(", ") ?? "";
   let remindBeforeMinutes: number = event?.remindBeforeMinutes ?? defaults.defaultRemindBefore ?? 15;
   let repeat: RepeatRule = event?.repeat ?? "none";
+  let repeatUntil = event?.repeatUntil ?? "";
   let emailReminder = event?.emailReminder ?? false;
 
   let error = "";
+
+  // mantém na lista um fuso salvo que não seja um dos comuns
+  const timezones = COMMON_TIMEZONES.includes(timezone)
+    ? COMMON_TIMEZONES
+    : [timezone, ...COMMON_TIMEZONES];
 
   function handleSave() {
     if (!title.trim()) {
@@ -35,6 +41,10 @@
     }
     if (!time) {
       error = "Horário é obrigatório.";
+      return;
+    }
+    if (repeat !== "none" && repeatUntil && repeatUntil < dateStr) {
+      error = "A data final da repetição é anterior ao evento.";
       return;
     }
     const attendees = attendeesStr
@@ -56,7 +66,7 @@
       repeat,
       emailReminder,
       googleEventId: event?.googleEventId,
-      repeatUntil: event?.repeatUntil,
+      repeatUntil: repeat !== "none" && repeatUntil ? repeatUntil : undefined,
     });
   }
 </script>
@@ -68,24 +78,24 @@
   {/if}
 
   <div class="calendar-field">
-    <label>Título *</label>
-    <input type="text" bind:value={title} placeholder="Ex: Reunião com equipe" />
+    <label for="calendar-event-title">Título *</label>
+    <input id="calendar-event-title" type="text" bind:value={title} placeholder="Ex: Reunião com equipe" />
   </div>
 
   <div class="calendar-field">
-    <label>Descrição</label>
-    <textarea bind:value={description} placeholder="Detalhes do evento..." rows="3"></textarea>
+    <label for="calendar-event-description">Descrição</label>
+    <textarea id="calendar-event-description" bind:value={description} placeholder="Detalhes do evento..." rows="3"></textarea>
   </div>
 
   <div class="calendar-row">
     <div class="calendar-field half">
-      <label>Horário *</label>
-      <input type="time" bind:value={time} />
+      <label for="calendar-event-time">Horário *</label>
+      <input id="calendar-event-time" type="time" bind:value={time} />
     </div>
     <div class="calendar-field half">
-      <label>Fuso horário</label>
-      <select bind:value={timezone}>
-        {#each COMMON_TIMEZONES as tz}
+      <label for="calendar-event-timezone">Fuso horário</label>
+      <select id="calendar-event-timezone" bind:value={timezone}>
+        {#each timezones as tz}
           <option value={tz}>{tz === "system-default" ? `Sistema (${getSystemTimezone()})` : tz}</option>
         {/each}
       </select>
@@ -94,16 +104,16 @@
 
   <div class="calendar-row">
     <div class="calendar-field half">
-      <label>Cor</label>
+      <label for="calendar-event-color">Cor</label>
       <div class="calendar-color-row">
-        <input type="color" bind:value={color} />
+        <input id="calendar-event-color" type="color" bind:value={color} />
         <span class="calendar-color-preview" style="background: {color}"></span>
         <span class="calendar-color-hex">{color}</span>
       </div>
     </div>
     <div class="calendar-field half">
-      <label>Lembrete</label>
-      <select bind:value={remindBeforeMinutes}>
+      <label for="calendar-event-remind">Lembrete</label>
+      <select id="calendar-event-remind" bind:value={remindBeforeMinutes}>
         {#each REMIND_OPTIONS as opt}
           <option value={opt.value}>{opt.label}</option>
         {/each}
@@ -112,30 +122,36 @@
   </div>
 
   <div class="calendar-field">
-    <label>Local</label>
-    <input type="text" bind:value={location} placeholder="Ex: Sala 3, Zoom, Café ..." />
+    <label for="calendar-event-location">Local</label>
+    <input id="calendar-event-location" type="text" bind:value={location} placeholder="Ex: Sala 3, Zoom, Café ..." />
   </div>
 
   <div class="calendar-field">
-    <label>Pessoas</label>
-    <input type="text" bind:value={attendeesStr} placeholder="Separe por vírgula: João, Maria, joao@email.com" />
+    <label for="calendar-event-attendees">Pessoas</label>
+    <input id="calendar-event-attendees" type="text" bind:value={attendeesStr} placeholder="Separe por vírgula. Só emails viram convidados no Google" />
   </div>
 
   <div class="calendar-row">
     <div class="calendar-field half">
-      <label>Repetir</label>
-      <select bind:value={repeat}>
+      <label for="calendar-event-repeat">Repetir</label>
+      <select id="calendar-event-repeat" bind:value={repeat}>
         {#each REPEAT_OPTIONS as opt}
           <option value={opt.value}>{opt.label}</option>
         {/each}
       </select>
     </div>
+    {#if repeat !== "none"}
+      <div class="calendar-field half">
+        <label for="calendar-event-repeat-until">Repetir até (opcional)</label>
+        <input id="calendar-event-repeat-until" type="date" min={dateStr} bind:value={repeatUntil} />
+      </div>
+    {/if}
     <div class="calendar-field half">
       <label class="checkbox-label">
         <input type="checkbox" bind:checked={emailReminder} />
         Enviar por email (requer config)
       </label>
-      <div class="setting-item-description">Integração futura com Email / Google Agenda</div>
+      <div class="setting-item-description">Usa o webhook definido nas configurações</div>
     </div>
   </div>
 
@@ -150,7 +166,7 @@
   .calendar-event-modal h2 { margin-top: 0; font-size: 1.1em; color: var(--text-normal); }
   .calendar-field { display:flex; flex-direction:column; margin-bottom: 0.8em; }
   .calendar-field label { font-size: 0.85em; font-weight: 600; color: var(--text-muted); margin-bottom: 0.3em; }
-  .calendar-field input[type="text"], .calendar-field input[type="time"], .calendar-field select, .calendar-field textarea {
+  .calendar-field input[type="text"], .calendar-field input[type="time"], .calendar-field input[type="date"], .calendar-field select, .calendar-field textarea {
     background: var(--background-primary);
     color: var(--text-normal);
     border: 1px solid var(--background-modifier-border);

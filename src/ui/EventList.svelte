@@ -2,11 +2,21 @@
 
 <script lang="ts">
   import { eventsStore } from "src/events/store";
-  import type { CalendarEvent, SortBy } from "src/events/types";
-  import { sortEvents, getTimeUntil, formatTimeUntil } from "src/events/utils";
+  import { Notice } from "obsidian";
+  import { REPEAT_OPTIONS } from "src/events/types";
+  import type { CalendarEvent, EventOccurrence, SortBy } from "src/events/types";
+  import {
+    findEvent,
+    formatTimeUntil,
+    getEventsForDate,
+    getLocalTimeLabel,
+    getTimeUntil,
+    sortEvents,
+  } from "src/events/utils";
   import { openEventModal } from "./eventModal";
   import { selectedDate } from "./stores";
-  import { downloadICS, syncEventToGoogle } from "src/integrations/google";
+  import { deleteEventFromGoogle, downloadICS, syncEventToGoogle } from "src/integrations/google";
+  import { getValidAccessToken } from "src/integrations/googleAuth";
   import { settings } from "./stores";
   import { get } from "svelte/store";
   import { snoozed } from "src/events/snooze";
@@ -24,66 +34,102 @@
   });
   onDestroy(() => clearInterval(interval));
 
-  $: allForDate = $eventsStore[dateStr] ? [...$eventsStore[dateStr]] : [];
+  $: allForDate = getEventsForDate($eventsStore, dateStr);
   $: sorted = sortEvents(allForDate, sortBy, now);
+  $: rows = sorted.map((ev) => toRow(ev, now, $snoozed));
 
-  function isSnoozed(id: string): boolean {
-    const until = $snoozed[id];
-    return !!until && until > now.getTime();
+  function toRow(ev: EventOccurrence, now: Date, snoozes: Record<string, number>) {
+    const msUntil = getTimeUntil(ev, now);
+    // Date.now(): `now` só muda a cada minuto e pode estar atrás do clique em "Adiar"
+    const snoozeMs = (snoozes[ev.id] ?? 0) - Date.now();
+    const isSnoozed = snoozeMs > 0;
+    return {
+      ev,
+      isSnoozed,
+      isPast: !isSnoozed && msUntil < 0,
+      untilLabel: isSnoozed
+        ? `adiado ${Math.ceil(snoozeMs / 60000)}min`
+        : formatTimeUntil(msUntil),
+      localTime: getLocalTimeLabel(ev),
+    };
   }
-  function isPast(ev: CalendarEvent): boolean {
-    if (isSnoozed(ev.id)) return false;
-    return getTimeUntil(ev, now) < 0;
+
+  function repeatLabel(ev: CalendarEvent): string {
+    return REPEAT_OPTIONS.find((o) => o.value === ev.repeat)?.label ?? ev.repeat;
   }
-  function snoozedLabel(id: string): string {
-    const until = $snoozed[id];
-    if (!until) return "";
-    const ms = until - now.getTime();
-    if (ms <= 0) return "";
-    const mins = Math.ceil(ms / 60000);
-    return `adiado ${mins}min`;
+
+  /** Editar, exportar e sincronizar valem para o evento salvo, isto é, a série toda. */
+  function getSeries(ev: EventOccurrence): CalendarEvent | null {
+    return findEvent(get(eventsStore), ev.seriesId);
   }
 
   function handleAdd() {
     openEventModal(window.app, dateStr);
   }
 
-  function handleEdit(ev: CalendarEvent) {
-    openEventModal(window.app, ev.date, ev);
+  function handleEdit(ev: EventOccurrence) {
+    const series = getSeries(ev);
+    if (series) openEventModal(window.app, series.date, series);
   }
 
-  function handleDelete(ev: CalendarEvent) {
-    if (confirm(`Remover "${ev.title}"?`)) {
-      eventsStore.deleteEvent(ev.id, ev.date);
+  /** Token válido, ou null depois de avisar o usuário. */
+  async function getGoogleToken(): Promise<string | null> {
+    try {
+      const token = await getValidAccessToken(get(settings), (tokens) =>
+        settings.update((s) => ({ ...s, ...tokens }))
+      );
+      if (token) return token;
+      new Notice("Autorize o Google nas configurações do plugin");
+    } catch (e) {
+      new Notice(`Falha ao renovar o acesso ao Google: ${(e as Error).message}`);
     }
+    return null;
   }
 
-  function handleExport(ev: CalendarEvent) {
-    downloadICS(ev);
+  async function handleDelete(ev: EventOccurrence) {
+    const series = getSeries(ev);
+    if (!series) return;
+    const { googleSyncEnabled, googleCalendarId } = get(settings);
+    const deleteRemote = googleSyncEnabled && !!series.googleEventId;
+
+    const what = series.repeat === "none" ? `"${series.title}"` : `"${series.title}" e todas as repetições`;
+    if (!confirm(`Remover ${what}${deleteRemote ? ", também do Google Agenda" : ""}?`)) return;
+
+    if (deleteRemote) {
+      const token = await getGoogleToken();
+      const res = token
+        ? await deleteEventFromGoogle(series.googleEventId, token, googleCalendarId)
+        : { ok: false, error: "sem acesso" };
+      if (!res.ok && !confirm(`Não foi possível remover do Google (${res.error}). Remover só daqui?`)) return;
+    }
+    // a data pode ter mudado enquanto o Google respondia
+    const current = getSeries(ev);
+    if (current) eventsStore.deleteEvent(current.id, current.date);
+  }
+
+  function handleExport(ev: EventOccurrence) {
+    const series = getSeries(ev);
+    if (series) downloadICS(series);
   }
 
   function handleExportAll() {
-    for (const ev of sorted) downloadICS(ev);
+    for (const ev of sorted) handleExport(ev);
   }
 
-  async function handleSyncGoogle(ev: CalendarEvent) {
-    const $settings = get(settings);
-    if (!$settings.googleSyncEnabled || !$settings.googleAccessToken) {
-      // @ts-ignore
-      new (window as unknown as { Notice: new (msg:string)=>unknown }).Notice("Configure Google Sync nas Settings");
-      return;
-    }
-    // @ts-ignore
-    const NoticeClass = (window as unknown as { Notice: new (msg:string)=>unknown }).Notice;
-    new NoticeClass(`Sincronizando "${ev.title}"...`);
-    const res = await syncEventToGoogle(ev, $settings.googleAccessToken, $settings.googleCalendarId);
+  async function handleSyncGoogle(ev: EventOccurrence) {
+    const token = await getGoogleToken();
+    const series = getSeries(ev);
+    if (!token || !series) return;
+
+    new Notice(`Sincronizando "${series.title}"...`);
+    const res = await syncEventToGoogle(series, token, get(settings).googleCalendarId);
     if (res.ok) {
-      if (res.googleEventId && res.googleEventId !== ev.googleEventId) {
-        eventsStore.updateEvent({ ...ev, googleEventId: res.googleEventId });
+      if (res.googleEventId && res.googleEventId !== series.googleEventId) {
+        eventsStore.patchEvent(series.id, { googleEventId: res.googleEventId });
       }
-      new NoticeClass(`✓ Sincronizado com Google: ${ev.title}`);
+      new Notice(`✓ Sincronizado com Google: ${series.title}`);
     } else {
-      new NoticeClass(`Falha Google: ${res.error}`);
+      new Notice(`Falha Google: ${res.error}`);
     }
   }
 
@@ -96,17 +142,14 @@
     selectedDate.set(d.format("YYYY-MM-DD"));
   }
 
-  function handleDragStart(e: DragEvent, ev: CalendarEvent) {
-    const payload = JSON.stringify({ id: ev.id, fromDate: ev.date });
+  let draggingId: string | null = null;
+
+  function handleDragStart(e: DragEvent, ev: EventOccurrence) {
+    const payload = JSON.stringify({ id: ev.seriesId, fromDate: ev.date });
     e.dataTransfer?.setData("text/plain", payload);
     e.dataTransfer?.setData("text/calendar-event", payload);
     if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-    // highlight dragging
-    const target = e.currentTarget as HTMLElement;
-    target?.classList.add("is-dragging");
-  }
-  function handleDragEnd(e: DragEvent) {
-    (e.currentTarget as HTMLElement)?.classList.remove("is-dragging");
+    draggingId = ev.id;
   }
 </script>
 
@@ -140,19 +183,20 @@
     </div>
   {:else}
     <div class="calendar-events">
-      {#each sorted as ev (ev.id)}
-        <div class="calendar-event-item" class:is-past={isPast(ev)} class:is-snoozed={isSnoozed(ev.id)} class:is-google={!!ev.googleEventId} style="border-left-color: {ev.googleEventId ? 'transparent' : ev.color}" draggable="true" on:dragstart={(e) => handleDragStart(e, ev)} on:dragend={handleDragEnd}>
+      {#each rows as { ev, isPast, isSnoozed, untilLabel, localTime } (ev.id)}
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
+        <div class="calendar-event-item" class:is-past={isPast} class:is-snoozed={isSnoozed} class:is-dragging={draggingId === ev.id} class:is-google={!!ev.googleEventId} style="border-left-color: {ev.googleEventId ? 'transparent' : ev.color}" draggable="true" on:dragstart={(e) => handleDragStart(e, ev)} on:dragend={() => (draggingId = null)}>
           <div class="event-dot" style="background: {ev.googleEventId ? 'linear-gradient(135deg, #4285F4 0%, #DB4437 33%, #F4B400 66%, #0F9D58 100%)' : ev.color}"></div>
           <div class="event-main">
             <div class="event-title-row">
               <span class="event-title">{ev.title} {#if ev.googleEventId}<span class="google-badge" title="Sincronizado com Google Agenda">G</span>{/if}</span>
-              <span class="event-time">{ev.time} <span class="event-tz">({ev.timezone})</span></span>
+              <span class="event-time">{ev.time} <span class="event-tz">({ev.timezone})</span>{#if localTime}<span class="event-tz" title="No seu horário local"> → {localTime}</span>{/if}</span>
             </div>
             {#if ev.description}
               <div class="event-desc">{ev.description}</div>
             {/if}
             <div class="event-meta">
-              <span class="event-until" class:past={isPast(ev)}>{isSnoozed(ev.id) ? snoozedLabel(ev.id) : formatTimeUntil(getTimeUntil(ev, now))}</span>
+              <span class="event-until" class:past={isPast}>{untilLabel}</span>
               {#if ev.location}
                 <span class="event-location">📍 {ev.location}</span>
               {/if}
@@ -160,7 +204,7 @@
                 <span class="event-attendees">👥 {ev.attendees.join(", ")}</span>
               {/if}
               {#if ev.repeat !== "none"}
-                <span class="event-repeat">🔁 {ev.repeat}</span>
+                <span class="event-repeat">🔁 {repeatLabel(ev)}</span>
               {/if}
             </div>
           </div>

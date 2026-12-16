@@ -20,13 +20,15 @@ The plugin reads your Daily Note settings to know your date format, your daily n
 ### Agenda / Events (novo)
 
 - Adicione eventos em **qualquer dia** (clique seleciona, `+ Novo` ou menu de contexto).
-- Campos: título, descrição, horário, fuso horário, cor, local, pessoas, lembrete antes, repetição (diária/semanal/mensal/anual com expansão).
+- Campos: título, descrição, horário, fuso horário, cor, local, pessoas, lembrete antes, repetição (diária/semanal/mensal/anual, com data final opcional).
+- Séries: editar, remover, arrastar, exportar ou sincronizar uma ocorrência vale para a série inteira.
+- O lembrete respeita o fuso do evento; se ele for diferente do seu, a lista mostra também o horário local.
 - Lista abaixo do calendário do dia selecionado, ordenável por **nome** ou **tempo até o evento**, com countdown e **borda apenas no dia clicado** (`agenda-selected`); hoje tem só cor `var(--color-text-today)` sem borda (`src/ui/sources/selected.ts:9`, `styles.css:36`).
 - Clique simples apenas seleciona o dia e mostra borda `var(--interactive-accent)`; **Ctrl/Cmd+clique** cria/abre a daily note (configurável em `Settings > Exigir Ctrl para criar nota`).
  - **Drag & drop**: arraste evento da lista para qualquer célula do calendário (`data-date` via `dragDropSource` em `src/ui/sources/dragDrop.ts:1`) para mover entre dias (`eventsStore.moveEvent` em `src/events/store.ts:49`).
  - Dots coloridos no calendário por evento (até 5, agrupados; Google tem `google-dot` azul `#4285F4` em `styles.css:33`), tema segue o tema do Obsidian (`var(--background-primary)` etc.).
- - Toast elegante + notificações com **adiar (snooze) 10 min** (`src/events/notifier.ts:22` a cada 60s, `src/events/snooze.ts:1` `SNOOZE_MS=600000`); evento adiado **não fica apagado** — `src/ui/EventList.svelte:1` usa `isSnoozed`/`isPast` com `is-snoozed` destacado e label `adiado Xmin`; e-mail via webhook (`src/integrations/email.ts:12` POST JSON).
- - **Google Agenda real**: OAuth2 (`src/integrations/google.ts:32` `buildGoogleAuthUrl`, `syncEventToGoogle` via `POST https://www.googleapis.com/calendar/v3/calendars/{id}/events`), exportação `.ics` offline fallback, token configurável em Settings (`googleAccessToken` em `src/settings.ts:31`); eventos vindos do Google (`googleEventId`) têm **degradê Google** (`#4285F4→#DB4437→#F4B400→#0F9D58`) em `EventList` (`is-google`, `border-image` + `google-badge` G) e pontinho azul no calendário.
+- Notificações com **adiar 10 min**, mesmo com o painel do calendário fechado (o Obsidian precisa estar aberto); e-mail opcional via webhook (POST JSON).
+- **Google Agenda**: envia, atualiza e remove eventos (sincronização manual, só daqui para o Google). Nomes em "Pessoas" vão para a descrição; emails viram convidados. Exportação `.ics` funciona offline.
 
 ## Settings
 
@@ -38,10 +40,15 @@ The plugin reads your Daily Note settings to know your date format, your daily n
 
 #### Agenda
 - **Fuso horário padrão / Cor padrão / Lembrete padrão / Notificações toast**: defaults para novos eventos (`src/settings.ts:277`).
-- **Integrações**: `Google Sync` (`src/integrations/google.ts:32` `buildGoogleAuthUrl` + `syncEventToGoogle` API v3, `client_id` + `calendarId` + `googleAccessToken`, botão `Validar token` e `Autorizar no Google`) com fallback export `.ics` offline; `Email webhook` (`src/integrations/email.ts:12` POST JSON) e **Drag & drop**.
+- **Google Agenda**:
+  1. No [Google Cloud](https://console.cloud.google.com/), ative a Google Calendar API e crie um OAuth Client ID do tipo **Desktop app**.
+  2. Cole o Client ID e o Client Secret nas configurações e clique em **Autorizar no Google** (somente no desktop). O acesso é renovado sozinho.
+  3. Com o app OAuth em modo "Testing", o Google expira a autorização em 7 dias; publique o app para evitar isso.
+  - No Obsidian 1.11.4+ os segredos ficam no cofre do Obsidian; em versões anteriores, em texto puro no `data.json`.
+- **Email webhook**: POST JSON `{subject, text, event}` para a URL configurada.
 
 #### Build & Test
-- `npm install && npm run build` gera `main.js` (`rollup.config.js:9`); `npm test` jest (`src/events/__tests__/utils.test.ts:1` 8 testes); `npx eslint . --ext .ts` 0 erros.
+- `npm install && npm run build` checa tipos, lint e gera `main.js`; `npm test` roda os testes.
 
 ## Customization
 

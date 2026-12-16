@@ -1,10 +1,13 @@
-import { App, PluginSettingTab, Setting } from "obsidian";
+import { Notice, PluginSettingTab, Setting } from "obsidian";
+import type { App } from "obsidian";
 import { appHasDailyNotesPluginLoaded } from "obsidian-daily-notes-interface";
 import type { ILocaleOverride, IWeekStartOption } from "obsidian-calendar-ui";
 
 import { DEFAULT_WEEK_FORMAT, DEFAULT_WORDS_PER_DOT } from "src/constants";
 import type { EventsRecord } from "src/events/types";
 import { COMMON_TIMEZONES, DEFAULT_EVENT_COLOR, getSystemTimezone } from "src/events/types";
+import { validateGoogleToken } from "src/integrations/google";
+import { authorizeGoogle, getValidAccessToken } from "src/integrations/googleAuth";
 
 import type CalendarPlugin from "./main";
 
@@ -32,7 +35,10 @@ export interface ISettings {
   googleSyncEnabled: boolean;
   googleClientId: string;
   googleCalendarId: string;
+  googleClientSecret: string;
   googleAccessToken: string;
+  googleRefreshToken: string;
+  googleTokenExpiresAt: number; // 0 = desconhecido (token colado manualmente)
   emailEnabled: boolean;
   emailWebhookUrl: string;
 }
@@ -69,7 +75,10 @@ export const defaultSettings: ISettings = Object.freeze({
   googleSyncEnabled: false,
   googleClientId: "",
   googleCalendarId: "primary",
+  googleClientSecret: "",
   googleAccessToken: "",
+  googleRefreshToken: "",
+  googleTokenExpiresAt: 0,
   emailEnabled: false,
   emailWebhookUrl: "",
 }) as ISettings;
@@ -143,7 +152,7 @@ export class CalendarSettingsTab extends PluginSettingTab {
     });
     this.containerEl.createEl("p", {
       cls: "setting-item-description",
-      text: "Google Agenda requer OAuth client_id. Email requer webhook (n8n/EmailJS). Export .ics funciona offline.",
+      text: "Google Agenda requer um OAuth Client ID seu. Email requer webhook (n8n/EmailJS). Export .ics funciona offline.",
     });
     this.addGoogleSyncSetting();
     this.addEmailWebhookSetting();
@@ -351,7 +360,7 @@ export class CalendarSettingsTab extends PluginSettingTab {
         .addText((tf) => {
           tf.setPlaceholder("123...apps.googleusercontent.com");
           tf.setValue(this.plugin.options.googleClientId);
-          tf.onChange(async (v) => this.plugin.writeOptions(() => ({ googleClientId: v })));
+          tf.onChange(async (v) => this.plugin.writeOptions(() => ({ googleClientId: v.trim() })));
         });
       new Setting(this.containerEl)
         .setName("Calendar ID")
@@ -361,43 +370,74 @@ export class CalendarSettingsTab extends PluginSettingTab {
           tf.onChange(async (v) => this.plugin.writeOptions(() => ({ googleCalendarId: v })));
         });
       new Setting(this.containerEl)
-        .setName("Google Access Token")
-        .setDesc("Cole o access_token OAuth2. Clique em Autorizar para obter via Google e cole o token aqui. Use https://developers.google.com/oauthplayground com scope calendar.events")
+        .setName("Google Client Secret")
+        .setDesc("Exibido junto do Client ID no Google Cloud")
         .addText((tf) => {
-          tf.setPlaceholder("ya29.a0Af...");
-          tf.setValue(this.plugin.options.googleAccessToken);
-          // obscure?
-          (tf.inputEl as HTMLInputElement).type = "password";
-          tf.onChange(async (v) => this.plugin.writeOptions(() => ({ googleAccessToken: v })));
-        })
+          tf.inputEl.type = "password";
+          tf.setValue(this.plugin.options.googleClientSecret);
+          tf.onChange(async (v) => this.plugin.writeOptions(() => ({ googleClientSecret: v.trim() })));
+        });
+      new Setting(this.containerEl)
+        .setName("Acesso ao Google")
+        .setDesc(
+          this.plugin.options.googleRefreshToken
+            ? "Autorizado. O acesso é renovado automaticamente."
+            : "Abre o navegador para autorizar (somente no desktop)."
+        )
         .addButton((btn) => {
           btn.setButtonText("Autorizar no Google");
           btn.onClick(async () => {
-            if (!this.plugin.options.googleClientId) {
-              // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-              // @ts-ignore
-              new (window as unknown as { Notice: new (msg:string)=>unknown }).Notice("Configure o Client ID primeiro");
+            const { googleClientId, googleClientSecret } = this.plugin.options;
+            if (!googleClientId || !googleClientSecret) {
+              new Notice("Configure o Client ID e o Client Secret primeiro");
               return;
             }
-            const { buildGoogleAuthUrl } = await import("src/integrations/google");
-            const url = buildGoogleAuthUrl(this.plugin.options.googleClientId);
-            window.open(url, "_blank");
+            btn.setDisabled(true).setButtonText("Aguardando o navegador...");
+            try {
+              const tokens = await authorizeGoogle(googleClientId, googleClientSecret);
+              await this.plugin.writeOptions(() => tokens);
+              new Notice("Google autorizado ✓");
+            } catch (e) {
+              new Notice(`Falha ao autorizar: ${(e as Error).message}`);
+            }
+            this.display();
           });
         })
         .addButton((btn) => {
-          btn.setButtonText("Validar token");
+          btn.setButtonText("Validar");
           btn.onClick(async () => {
-            const { validateGoogleToken } = await import("src/integrations/google");
-            const ok = await validateGoogleToken(this.plugin.options.googleAccessToken);
-            // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-            // @ts-ignore
-            const NoticeClass = (window as unknown as { Notice: new (msg:string)=>unknown }).Notice;
-            new NoticeClass(ok ? "Token válido ✓" : "Token inválido ou expirado");
+            let ok = false;
+            try {
+              const token = await getValidAccessToken(this.plugin.options, (tokens) => {
+                void this.plugin.writeOptions(() => tokens);
+              });
+              ok = !!token && (await validateGoogleToken(token));
+            } catch (e) {
+              console.error("[Calendar] Falha ao validar acesso ao Google", e);
+            }
+            new Notice(ok ? "Acesso válido ✓" : "Acesso inválido ou expirado");
           });
+        });
+      new Setting(this.containerEl)
+        .setName("Access Token manual (alternativa)")
+        .setDesc("Para uso sem autorização pelo navegador. Expira em cerca de 1 hora e substitui a autorização acima.")
+        .addText((tf) => {
+          tf.setPlaceholder("ya29.a0Af...");
+          tf.inputEl.type = "password";
+          tf.setValue(this.plugin.options.googleRefreshToken ? "" : this.plugin.options.googleAccessToken);
+          tf.onChange(async (v) =>
+            this.plugin.writeOptions(() => ({
+              googleAccessToken: v.trim(),
+              googleRefreshToken: "",
+              googleTokenExpiresAt: 0,
+            }))
+          );
         });
       this.containerEl.createEl("p", {
         cls: "setting-item-description",
-        text: "Fluxo recomendado: 1) Crie Client ID Desktop, 2) Clique Autorizar, 3) copie o code exibido, 4) troque por access_token via POST https://oauth2.googleapis.com/token ou use OAuth Playground para gerar token e cole acima. O plugin usa Bearer token para POST /calendar/v3/calendars/{id}/events.",
+        text: this.app.secretStorage
+          ? "O Client Secret e os tokens ficam no cofre de segredos do Obsidian, fora do data.json."
+          : "Atenção: nesta versão do Obsidian (anterior à 1.11.4) o Client Secret e os tokens ficam em texto puro no data.json. Evite versionar ou compartilhar esse arquivo.",
       });
     }
   }

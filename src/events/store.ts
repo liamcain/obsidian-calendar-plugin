@@ -1,6 +1,6 @@
 import { writable, derived, get } from "svelte/store";
 import type { CalendarEvent, EventsRecord } from "./types";
-import { generateId } from "./utils";
+import { addDays, diffDays, findEvent, generateId, getOccurrence } from "./utils";
 
 function createEventsStore() {
   const store = writable<EventsRecord>({});
@@ -56,21 +56,34 @@ function createEventsStore() {
       });
     },
 
+    /** Altera campos sem recriar o evento, caso ele tenha sido removido nesse meio tempo. */
+    patchEvent: (id: string, changes: Partial<CalendarEvent>) => {
+      store.update((rec) => {
+        const copy: EventsRecord = {};
+        for (const [date, list] of Object.entries(rec)) {
+          copy[date] = list.map((e) =>
+            e.id === id ? { ...e, ...changes, updatedAt: Date.now() } : e
+          );
+        }
+        return copy;
+      });
+    },
+
+    /**
+     * Arrasta o evento de uma data para outra. Em séries, `fromDate` é a data
+     * da ocorrência arrastada e a série inteira é deslocada.
+     */
     moveEvent: (id: string, fromDate: string, toDate: string) => {
       if (fromDate === toDate) return;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(toDate)) return;
       store.update((rec) => {
+        const ev = findEvent(rec, id);
+        if (!ev || !getOccurrence(ev, fromDate)) return rec;
+        const date = addDays(ev.date, diffDays(fromDate, toDate));
         const copy: EventsRecord = { ...rec };
-        const srcList = [...(copy[fromDate] || [])];
-        const idx = srcList.findIndex((e) => e.id === id);
-        if (idx === -1) return copy;
-        const [ev] = srcList.splice(idx, 1);
-        if (srcList.length === 0) delete copy[fromDate];
-        else copy[fromDate] = srcList;
-        const moved: CalendarEvent = { ...ev, date: toDate, updatedAt: Date.now() };
-        const dest = copy[toDate] ? [...copy[toDate]] : [];
-        dest.push(moved);
-        copy[toDate] = dest;
+        copy[ev.date] = copy[ev.date].filter((e) => e.id !== id);
+        if (copy[ev.date].length === 0) delete copy[ev.date];
+        copy[date] = [...(copy[date] || []), { ...ev, date, updatedAt: Date.now() }];
         return copy;
       });
     },

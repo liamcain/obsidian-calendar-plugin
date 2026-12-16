@@ -1,14 +1,17 @@
 import type { Moment, WeekSpec } from "moment";
-import { App, Plugin, WorkspaceLeaf } from "obsidian";
+import { Plugin } from "obsidian";
+import type { App, WorkspaceLeaf } from "obsidian";
 
 import { VIEW_TYPE_CALENDAR } from "./constants";
+import { startNotifier } from "./events/notifier";
 import { eventsStore } from "./events/store";
+import { extractSecrets, readSecrets } from "./secrets";
 import { settings } from "./ui/stores";
 import {
   appHasPeriodicNotesPluginLoaded,
   CalendarSettingsTab,
-  ISettings,
 } from "./settings";
+import type { ISettings } from "./settings";
 import CalendarView from "./view";
 
 declare global {
@@ -32,7 +35,12 @@ export default class CalendarPlugin extends Plugin {
   async onload(): Promise<void> {
     this.register(
       settings.subscribe((value) => {
+        // token renovado pela lista de eventos, fora do writeOptions
+        const tokenChanged =
+          this.options?.googleTokenExpiresAt !== undefined &&
+          this.options.googleTokenExpiresAt !== value.googleTokenExpiresAt;
         this.options = value;
+        if (tokenChanged) void this.persist();
       })
     );
 
@@ -42,11 +50,12 @@ export default class CalendarPlugin extends Plugin {
         if (!this.options) return;
         // evita loop inicial: só persiste se houve mudança real
         if (JSON.stringify(this.options.events) !== JSON.stringify(record)) {
-          this.options.events = record;
-          // fire-and-forget, não bloqueia UI
-          this.saveData(this.options);
-          // também mantém settings store sincronizado
+          // Direto aqui: o Svelte adia updates aninhados, e o persist() abaixo
+          // gravaria a versão anterior dos eventos
+          this.options = { ...this.options, events: record };
           settings.update((s) => ({ ...s, events: record }));
+          // fire-and-forget, não bloqueia UI
+          void this.persist();
         }
       })
     );
@@ -76,45 +85,44 @@ export default class CalendarPlugin extends Plugin {
         if (checking) {
           return !appHasPeriodicNotesPluginLoaded();
         }
-        this.view.openOrCreateWeeklyNote(window.moment(), false);
+        // comando explícito: não depende do Ctrl exigido no clique
+        this.view?.openOrCreateWeeklyNote(window.moment(), false, true);
       },
     });
 
     this.addCommand({
       id: "reveal-active-note",
       name: "Reveal active note",
-      callback: () => this.view.revealActiveNote(),
+      callback: () => this.view?.revealActiveNote(),
     });
 
     await this.loadOptions();
 
+    // No plugin, e não na view, para avisar mesmo com o calendário fechado
+    this.register(startNotifier());
+
     this.addSettingTab(new CalendarSettingsTab(this.app, this));
 
-    if (this.app.workspace.layoutReady) {
-      this.initLeaf();
-    } else {
-      this.registerEvent(
-        this.app.workspace.on("layout-ready", this.initLeaf.bind(this))
-      );
-    }
+    this.app.workspace.onLayoutReady(() => this.initLeaf());
   }
 
   initLeaf(): void {
     if (this.app.workspace.getLeavesOfType(VIEW_TYPE_CALENDAR).length) {
       return;
     }
-    this.app.workspace.getRightLeaf(false).setViewState({
+    this.app.workspace.getRightLeaf(false)?.setViewState({
       type: VIEW_TYPE_CALENDAR,
     });
   }
 
   async loadOptions(): Promise<void> {
-    const options = await this.loadData();
+    const data: Partial<ISettings> = (await this.loadData()) || {};
+    const options = { ...data, ...readSecrets(this.app, data) };
     settings.update((old) => {
       return {
         ...old,
-        ...(options || {}),
-        events: (options && options.events) || old.events || {},
+        ...options,
+        events: options.events || old.events || {},
       };
     });
 
@@ -124,13 +132,17 @@ export default class CalendarPlugin extends Plugin {
       eventsStore.setEvents(merged.events);
     }
 
-    await this.saveData(this.options);
+    await this.persist();
+  }
+
+  private async persist(): Promise<void> {
+    await this.saveData(extractSecrets(this.app, this.options));
   }
 
   async writeOptions(
     changeOpts: (settings: ISettings) => Partial<ISettings>
   ): Promise<void> {
     settings.update((old) => ({ ...old, ...changeOpts(old) }));
-    await this.saveData(this.options);
+    await this.persist();
   }
 }

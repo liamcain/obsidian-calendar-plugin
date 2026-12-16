@@ -77,3 +77,12 @@ Decisão: armazenamento `Record<YYYY-MM-DD, CalendarEvent[]>` simples, compatív
 - [x] Teste manual: clique seleciona com borda (hoje só cor), Ctrl+clique cria nota, evento/dot/sort/toast/ICS/context menu, drag & drop entre dias (calendário), Google sync com token (validado), snooze não apaga evento (fica destacado), Google com degradê
 - [x] Tema claro/escuro OK (variáveis CSS)
 - [x] Branch `main` (antes `master`), `PLANO_AGENDA.md:1` e `README.md:1` atualizados
+
+## Fase 6 - Correções e TypeScript 5.9 [2026-12-16]
+- TypeScript 5.9, Svelte 3.59, Jest 29 e ESLint 8; só npm (`yarn.lock` removido). `npm run lint` agora inclui `tsc`.
+- Lembretes: sem duplicação, "Adiar" avisa de novo, respeitam fuso e recorrência, funcionam com o painel fechado (`src/events/notifier.ts`).
+- Recorrência visível no calendário e na lista, com "Repetir até".
+- Google: autorização por redirect local + PKCE com renovação automática (`src/integrations/googleAuth.ts`), recorrência, remoção e segredos no cofre do Obsidian (`src/secrets.ts`).
+- `.ics` com `DTSTAMP`, fim e recorrência; menu de contexto da semana corrigido.
+- CI na branch `main`; release inclui `styles.css`.
+- Pendente: teste manual no Obsidian e com uma conta Google real.

@@ -3,12 +3,12 @@ import type { ICalendarSource, IDayMetadata } from "obsidian-calendar-ui";
 import { get } from "svelte/store";
 
 import { eventsStore } from "src/events/store";
+import { getEventsForDate } from "src/events/utils";
 
 export const eventsSource: ICalendarSource = {
   getDailyMetadata: async (date: Moment): Promise<IDayMetadata> => {
     const key = date.format("YYYY-MM-DD");
-    const record = get(eventsStore);
-    const events = record[key] || [];
+    const events = getEventsForDate(get(eventsStore), key);
 
     if (events.length === 0) {
       return { dots: [], classes: [] };
